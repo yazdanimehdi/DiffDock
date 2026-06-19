@@ -19,6 +19,7 @@ import numpy as np
 import wandb
 from rdkit import RDLogger
 from torch_geometric.loader import DataLoader
+from torch_geometric.data import Batch
 from rdkit.Chem import RemoveAllHs
 
 from datasets.pdbbind import PDBBind
@@ -31,6 +32,7 @@ from tqdm import tqdm
 RDLogger.DisableLog('rdApp.*')
 import yaml
 import pickle
+import traceback
 
 
 def get_dataset(args, model_args, confidence=False):
@@ -345,6 +347,11 @@ if __name__ == '__main__':
         gnina_metrics = {}
 
     for idx, orig_complex_graph in tqdm(enumerate(test_loader)):
+        # DataListLoader on GPU/other codepaths may yield lists of Data objects.
+        # Normalize to a single Batch for downstream code that expects batched attributes
+        # like ['ligand'].complex_t etc.
+        if isinstance(orig_complex_graph, list):
+            orig_complex_graph = Batch.from_data_list(orig_complex_graph)
         torch.cuda.empty_cache()
 
         if confidence_model is not None and not (confidence_args.use_original_model_cache or confidence_args.transfer_weights) \
@@ -522,6 +529,7 @@ if __name__ == '__main__':
                 success = 1
             except Exception as e:
                 print("Failed on", orig_complex_graph["name"], e)
+                traceback.print_exc()
                 success -= 1
                 if bs > 1:
                     bs = bs // 2
@@ -585,6 +593,10 @@ if __name__ == '__main__':
         np.save(f'{args.out_dir}/{overlap}complex_names.npy', np.array(names))
         np.save(f'{args.out_dir}/{overlap}gnina_rmsds.npy', gnina_rmsds)
         np.save(f'{args.out_dir}/{overlap}gnina_score.npy', gnina_score)
+
+        if len(rmsds) == 0:
+            print(f"Skipping {overlap or 'full'} metrics because no complexes were evaluated.")
+            continue
 
         performance_metrics.update({
             f'{overlap}run_times_std': run_times.std().__round__(2),
